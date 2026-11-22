@@ -24,10 +24,9 @@ HCR_MAX_SESSIONS="128"
 HCR_MAX_SESSIONS_PER_IP="64"
 HCR_BINARY_CANDIDATES=("${BYPASS_DIR}/hcr-server" "/opt/hcr-server/hcr-server" "/usr/local/bin/hcr-server" "/usr/bin/hcr-server")
 # A origem antiga do binário oficial deixou de estar disponível (HTTP 404).
-# O novo pacote público foi anunciado em https://t.me/ePro_Dev_Team/166.
-# Como o Telegram não fornece uma URL CDN estável sem autenticação, a origem
-# deve ser informada pelo operador até existir um mirror HTTPS permanente.
-HCR_SOURCE_URL="${HCR_SOURCE_URL:-}"
+# O pacote validado foi publicado junto do Azpro para manter uma origem HTTPS
+# estável; HCR_SOURCE_URL ainda pode substituir essa origem por um mirror.
+HCR_SOURCE_URL="${HCR_SOURCE_URL:-https://raw.githubusercontent.com/Lacasx1/Azpro/main/assets/hcr-server-linux-amd64.tar.gz}"
 
 # Cores
 RED='\033[0;31m'
