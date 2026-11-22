@@ -23,9 +23,9 @@ HCR_MAX_CONNECTIONS="4096"
 HCR_MAX_SESSIONS="128"
 HCR_MAX_SESSIONS_PER_IP="64"
 HCR_BINARY_CANDIDATES=("${BYPASS_DIR}/hcr-server" "/opt/hcr-server/hcr-server" "/usr/local/bin/hcr-server" "/usr/bin/hcr-server")
-# Fonte pública do binário oficial hcr-server (Linux amd64). Pode ser trocada
-# exportando HCR_SOURCE_URL antes de abrir o menu.
-HCR_SOURCE_URL="${HCR_SOURCE_URL:-https://raw.githubusercontent.com/decodezsniff-art/hcr-server/main/hcr-server}"
+# A origem antiga do binário oficial deixou de estar disponível (HTTP 404).
+# Configure uma URL HTTPS confiável ao abrir o menu para reativar o download.
+HCR_SOURCE_URL="${HCR_SOURCE_URL:-}"
 
 # Cores
 RED='\033[0;31m'
@@ -481,6 +481,15 @@ hcr_binary_version() {
 
 hcr_install_binary() {
     local DEST="${BYPASS_DIR}/hcr-server" TMP="" MAGIC="" SOURCE="${HCR_SOURCE_URL}"
+    if [[ -z "$SOURCE" ]]; then
+        echo -e "${RED}Download automático indisponível: a origem antiga do hcr-server retorna 404.${NC}" >&2
+        echo "Configure HCR_SOURCE_URL com uma URL HTTPS oficial ou instale o binário manualmente em ${DEST}." >&2
+        return 1
+    fi
+    if [[ "$SOURCE" != https://* ]]; then
+        echo -e "${RED}Origem inválida: o download do hcr-server exige uma URL HTTPS.${NC}" >&2
+        return 1
+    fi
 
     if ! hcr_arch_ok; then
         echo -e "${RED}O hcr-server oficial só é publicado para Linux amd64. Arquitetura atual: $(uname -m).${NC}" >&2
@@ -544,6 +553,11 @@ hcr_ensure_binary() {
     echo -e "${YELLOW}Servidor HCR oficial não instalado.${NC}" >&2
     if ! hcr_arch_ok; then
         echo "O binário oficial só existe para Linux amd64; instale manualmente em ${BYPASS_DIR}/hcr-server." >&2
+        return 1
+    fi
+    if [[ -z "$HCR_SOURCE_URL" ]]; then
+        echo "A URL pública anterior foi removida (HTTP 404); o download automático está desativado." >&2
+        echo "Instale o binário oficial em ${BYPASS_DIR}/hcr-server ou execute o menu com HCR_SOURCE_URL=https://..." >&2
         return 1
     fi
     read -r -p "Baixar e instalar o hcr-server oficial agora? (s/n): " ANSWER
@@ -860,8 +874,13 @@ hcr_manage_binary() {
     echo ""
     if [[ -n "$BINARY" ]]; then
         echo "Versão: $(hcr_binary_version "$BINARY")"
-        echo "Fonte: ${HCR_SOURCE_URL}"
+        [[ -n "$HCR_SOURCE_URL" ]] && echo "Fonte de atualização: ${HCR_SOURCE_URL}"
         echo ""
+    elif [[ -z "$HCR_SOURCE_URL" ]]; then
+        echo "A origem antiga do binário retorna 404 e não há uma fonte HTTPS configurada."
+        echo "Instale o binário oficial em ${BYPASS_DIR}/hcr-server ou configure HCR_SOURCE_URL."
+        read -r -p "Enter para continuar..." _
+        return 1
     fi
     read -r -p "Baixar/atualizar o hcr-server oficial agora? (s/n): " ANSWER
     if ! is_yes "$ANSWER"; then

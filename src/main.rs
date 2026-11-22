@@ -119,14 +119,21 @@ async fn handle_client_protocol(
     hcr_enabled: bool,
 ) -> Result<(), Error> {
     // HCR e o fluxo normal da opção 1 podem coexistir sem ativar o dispatcher.
-    // Só conexões que apresentam um frame HCR completo seguem ao backend HCR;
-    // SSH_DIRECT, SSH_PROXY e HTTP continuam no caminho normal da porta.
-    // Isso evita o erro 520 quando o multiprotocolo está OFF.
-    if hcr_enabled && !multiprotocol_enabled && protocol::detect_hcr_only(&client_stream).await? {
-        println!("[HCR] Frame detectado; encaminhando ao servidor oficial");
-        return tls::handle_hcr(client_stream)
-            .await
-            .map_err(|e| Error::new(ErrorKind::Other, format!("HCR: {e}")));
+    // O cliente HCR usado no aplicativo espera o HTTP 101 antes de enviar o
+    // primeiro frame. Envie esse handshake primeiro, detecte HCR sem consumir
+    // bytes e, se não for HCR, continue no fluxo original da opção 1.
+    if hcr_enabled && !multiprotocol_enabled {
+        let mut client_stream = client_stream;
+        client_stream
+            .write_all(option_one_initial_response())
+            .await?;
+        if protocol::detect_hcr_only(&client_stream).await? {
+            println!("[HCR] Frame detectado após o handshake da opção 1; encaminhando ao servidor oficial");
+            return tls::handle_hcr(client_stream)
+                .await
+                .map_err(|e| Error::new(ErrorKind::Other, format!("HCR: {e}")));
+        }
+        return handle_client_after_initial(client_stream, status, ssh_only).await;
     }
 
     if multiprotocol_enabled {
@@ -221,13 +228,23 @@ async fn handle_client(
     ssh_only: bool,
 ) -> Result<(), Error> {
     // Opção 1: fluxo compatível com o WZPRO, sem o segundo 101 do
-    // multiprotocolo. O caminho HCR chega aqui somente quando está desligado.
+    // multiprotocolo.
     relay::tune_tcp_stream(&client_stream);
     client_stream.set_nodelay(true)?;
     client_stream
         .write_all(option_one_initial_response())
         .await?;
 
+    handle_client_after_initial(client_stream, status, ssh_only).await
+}
+
+async fn handle_client_after_initial(
+    mut client_stream: TcpStream,
+    status: &str,
+    ssh_only: bool,
+) -> Result<(), Error> {
+    // O handshake inicial já foi enviado pela opção 1 ou pelo caminho HCR
+    // combinado; não o envie novamente.
     let mut buffer = [0u8; 1024];
     let _ = client_stream.read(&mut buffer).await?;
     client_stream
@@ -364,10 +381,7 @@ async fn peek_stream(stream: &TcpStream) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&peek_buffer[..bytes_peeked]).to_string())
 }
 
-async fn relay_to_backend_legacy(
-    mut client_stream: TcpStream,
-    addr: &str,
-) -> Result<(), Error> {
+async fn relay_to_backend_legacy(mut client_stream: TcpStream, addr: &str) -> Result<(), Error> {
     let mut server_stream = timeout(Duration::from_secs(3), TcpStream::connect(addr))
         .await
         .map_err(|_| Error::new(ErrorKind::TimedOut, "timeout conectando backend"))??;
@@ -548,11 +562,14 @@ fn has_arg(arg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        bypass_enabled_in, find_http_header_end, http_handshake_followup,
-        hcr_enabled_in, http_status_response, multiprotocol_enabled_in, option_one_followup,
-        option_one_initial_response, strip_http_decoy_prefix,
+        bypass_enabled_in, find_http_header_end, handle_client_protocol, hcr_enabled_in,
+        http_handshake_followup, http_status_response, multiprotocol_enabled_in,
+        option_one_followup, option_one_initial_response, strip_http_decoy_prefix,
     };
     use std::path::Path;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{timeout, Duration};
 
     #[test]
     fn per_port_markers_do_not_enable_other_ports_or_each_other() {
@@ -617,10 +634,28 @@ mod tests {
             option_one_initial_response(),
             b"HTTP/1.1 101 Switching Protocols\r\n\r\n"
         );
-        assert_eq!(
-            option_one_followup("Aznet"),
-            b"HTTP/1.1 200 Aznet\r\n\r\n"
-        );
+        assert_eq!(option_one_followup("Aznet"), b"HTTP/1.1 200 Aznet\r\n\r\n");
+    }
+    #[tokio::test]
+    async fn hcr_enabled_option_one_sends_101_before_client_payload() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = handle_client_protocol(stream, "@Azpro", true, false, false, true).await;
+        });
+
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let mut response = [0u8; 64];
+        let bytes = timeout(Duration::from_millis(500), client.read(&mut response))
+            .await
+            .expect("a opção 1 deve responder antes do payload HCR")
+            .unwrap();
+        assert!(response[..bytes].starts_with(option_one_initial_response()));
+
+        drop(client);
+        server.abort();
+        let _ = server.await;
     }
 
     #[test]
