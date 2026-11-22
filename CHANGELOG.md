@@ -1,5 +1,11 @@
 # Mpro - Changelog
 
+## Correção do instalador HCR
+
+- O instalador agora aceita o ELF amd64 legado e o novo pacote `hcr-server-linux-amd64.tar.gz`.
+- A extração valida os caminhos do arquivo antes de abrir o pacote e mantém a validação ELF64 x86-64.
+- A origem antiga removida do GitHub não é mais usada; configure `HCR_SOURCE_URL` com um mirror HTTPS do pacote anunciado em `https://t.me/ePro_Dev_Team/166`.
+
 ## Próxima versão - HCR na opção 7/H
 
 ### Corrigido

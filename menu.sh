@@ -24,7 +24,9 @@ HCR_MAX_SESSIONS="128"
 HCR_MAX_SESSIONS_PER_IP="64"
 HCR_BINARY_CANDIDATES=("${BYPASS_DIR}/hcr-server" "/opt/hcr-server/hcr-server" "/usr/local/bin/hcr-server" "/usr/bin/hcr-server")
 # A origem antiga do binário oficial deixou de estar disponível (HTTP 404).
-# Configure uma URL HTTPS confiável ao abrir o menu para reativar o download.
+# O novo pacote público foi anunciado em https://t.me/ePro_Dev_Team/166.
+# Como o Telegram não fornece uma URL CDN estável sem autenticação, a origem
+# deve ser informada pelo operador até existir um mirror HTTPS permanente.
 HCR_SOURCE_URL="${HCR_SOURCE_URL:-}"
 
 # Cores
@@ -481,6 +483,7 @@ hcr_binary_version() {
 
 hcr_install_binary() {
     local DEST="${BYPASS_DIR}/hcr-server" TMP="" MAGIC="" SOURCE="${HCR_SOURCE_URL}"
+    local PAYLOAD="" EXTRACT_DIR="" MEMBER=""
     if [[ -z "$SOURCE" ]]; then
         echo -e "${RED}Download automático indisponível: a origem antiga do hcr-server retorna 404.${NC}" >&2
         echo "Configure HCR_SOURCE_URL com uma URL HTTPS oficial ou instale o binário manualmente em ${DEST}." >&2
@@ -516,28 +519,53 @@ hcr_install_binary() {
         return 1
     fi
 
-    # Valida ELF64 x86-64 (e_ident + e_machine = 0x3e) sem depender do pacote `file`.
+    # Aceita o ELF legado e o novo hcr-server-linux-amd64.tar.gz.
+    # Os nomes do tar são verificados antes da extração para impedir traversal.
     MAGIC=$(head -c 20 "$TMP" 2>/dev/null | od -An -tx1 | tr -d ' \n')
-    if [[ "$MAGIC" != 7f454c46* || "${MAGIC:36:4}" != "3e00" ]]; then
+    if [[ "$MAGIC" == 7f454c46* && "${MAGIC:36:4}" == "3e00" ]]; then
+        PAYLOAD="$TMP"
+    elif [[ "$MAGIC" == 1f8b* ]]; then
+        EXTRACT_DIR=$(mktemp -d /tmp/azpro-hcr-extract.XXXXXX) || {
+            rm -f -- "$TMP"
+            echo -e "${RED}Não foi possível criar diretório temporário para o HCR.${NC}" >&2
+            return 1
+        }
+        if tar -tzf "$TMP" | grep -Eq '(^/|(^|/)\.\./|(^|/)\.\.$)' || ! tar -xzf "$TMP" -C "$EXTRACT_DIR"; then
+            rm -rf -- "$EXTRACT_DIR" "$TMP"
+            echo -e "${RED}O pacote HCR é inválido ou contém caminhos inseguros.${NC}" >&2
+            return 1
+        fi
+        while IFS= read -r -d '' MEMBER; do
+            MAGIC=$(head -c 20 "$MEMBER" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+            if [[ "$MAGIC" == 7f454c46* && "${MAGIC:36:4}" == "3e00" ]]; then
+                PAYLOAD="$MEMBER"
+                break
+            fi
+        done < <(find "$EXTRACT_DIR" -type f -name 'hcr-server*' -print0)
+        if [[ -z "$PAYLOAD" ]]; then
+            rm -rf -- "$EXTRACT_DIR" "$TMP"
+            echo -e "${RED}O pacote não contém um hcr-server ELF64 Linux amd64 válido.${NC}" >&2
+            return 1
+        fi
+    else
         rm -f -- "$TMP"
-        echo -e "${RED}O arquivo baixado não é um binário ELF Linux amd64 válido.${NC}" >&2
+        echo -e "${RED}O download não é um ELF amd64 nem um pacote tar.gz válido.${NC}" >&2
         return 1
     fi
-
-    if ! chmod 755 "$TMP"; then
-        rm -f -- "$TMP"
+    if ! chmod 755 "$PAYLOAD"; then
+        rm -rf -- "$EXTRACT_DIR" "$TMP"
         echo -e "${RED}Não foi possível preparar o binário baixado.${NC}" >&2
         return 1
     fi
     if [[ -f "$DEST" ]]; then
         cp -a -- "$DEST" "${DEST}.bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
     fi
-    if ! install -m 755 "$TMP" "$DEST"; then
-        rm -f -- "$TMP"
+    if ! install -m 755 "$PAYLOAD" "$DEST"; then
+        rm -rf -- "$EXTRACT_DIR" "$TMP"
         echo -e "${RED}Falha ao instalar ${DEST}.${NC}" >&2
         return 1
     fi
-    rm -f -- "$TMP"
+    rm -rf -- "$EXTRACT_DIR" "$TMP"
     echo -e "${GREEN}hcr-server instalado em ${DEST}${NC}" >&2
     echo "Versão: $(hcr_binary_version "$DEST")" >&2
     return 0
