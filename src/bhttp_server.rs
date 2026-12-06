@@ -1015,10 +1015,11 @@ fn crypt(data: &[u8], sid: &[u8; 16], mode: u8, seq: u64, isr: bool) -> Vec<u8> 
     seed.push(mode);
     seed.extend_from_slice(&seq.to_be_bytes());
     seed.push(u8::from(isr));
+    let mut base_hasher = Sha256::new();
+    base_hasher.update(&seed);
     let mut output = vec![0u8; data.len()];
     for (block_index, (input, out)) in data.chunks(32).zip(output.chunks_mut(32)).enumerate() {
-        let mut hasher = Sha256::new();
-        hasher.update(&seed);
+        let mut hasher = base_hasher.clone();
         hasher.update((block_index as u32).to_be_bytes());
         let key_stream = hasher.finalize();
         for ((source, target), key) in input.iter().zip(out.iter_mut()).zip(key_stream.iter()) {
@@ -1042,6 +1043,7 @@ mod tests {
         BhttpRoute, BhttpServer, Session, MAX_DOWNLOAD_BUFFER, MODE_ACK, MODE_BATCH, MODE_DOWNLOAD,
         MODE_PROBE, MODE_UPLOAD, STATUS_DATA, STATUS_OK,
     };
+    use sha2::{Digest, Sha256};
     use std::io;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -1257,6 +1259,34 @@ mod tests {
         assert_ne!(encrypted, data);
         assert_eq!(crypt(&encrypted, &sid, MODE_UPLOAD, 7, false), data);
         assert_ne!(encrypted, crypt(data, &sid, MODE_UPLOAD, 7, true));
+    }
+
+    #[test]
+    fn optimized_cipher_preserves_legacy_bytes_for_frame_sizes() {
+        let sid = [0x91; 16];
+        for size in [0, 1, 31, 32, 33, 4096, 65_536, 524_288] {
+            let data: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+            let mut seed = Vec::with_capacity(26);
+            seed.extend_from_slice(&sid);
+            seed.push(MODE_DOWNLOAD);
+            seed.extend_from_slice(&19u64.to_be_bytes());
+            seed.push(1);
+            let mut expected = vec![0u8; data.len()];
+            for (block_index, (input, out)) in
+                data.chunks(32).zip(expected.chunks_mut(32)).enumerate()
+            {
+                let mut hasher = Sha256::new();
+                hasher.update(&seed);
+                hasher.update((block_index as u32).to_be_bytes());
+                let key_stream = hasher.finalize();
+                for ((source, target), key) in
+                    input.iter().zip(out.iter_mut()).zip(key_stream.iter())
+                {
+                    *target = *source ^ *key;
+                }
+            }
+            assert_eq!(crypt(&data, &sid, MODE_DOWNLOAD, 19, true), expected);
+        }
     }
 
     #[tokio::test]

@@ -17,12 +17,8 @@ Proxy multi-protocolo em Rust com suporte exclusivo para o protocolo xHTTP (Spli
 
 ```bash
 # Clonar ou copiar os arquivos para o servidor
-git clone https://github.com/Lacasx1/Azpro.git
-cd Azpro
-
-# Substituir os arquivos pelo v2.0
-cp menu.sh menu_original.sh.backup
-# Copiar os novos arquivos para o repositório
+git clone https://github.com/CT40-77/Rag.git
+cd Rag
 
 # Compilar e instalar
 chmod +x install.sh
@@ -32,18 +28,16 @@ chmod +x install.sh
 ## Uso
 
 ```bash
-azpro   # Único comando para abrir o menu deste proxy
+rag   # Abre o menu
 ```
 
 ### Opção 01 — Configurar portas
 
-**[01] CONFIGURAR PORTAS** abre um submenu com **[01] ABRIR PORTA**, **[02] HCR ABRIR PORTA** e **[03] HCR INSTALAR / ATUALIZAR SERVIDOR**. A opção normal mantém o fluxo HTTP legado compatível com a opção 1 do AWProxy e pergunta se HTTPS/TLS deve ser ativado. A opção HCR é separada e usa o binário oficial `hcr-server` para Linux amd64. A origem automática antiga retornou 404 e foi removida; o download só é habilitado quando `HCR_SOURCE_URL` aponta para uma origem HTTPS confiável. Sem essa URL, instale o binário oficial em `/opt/mpro/hcr-server`, `/opt/hcr-server/hcr-server`, `/usr/local/bin/hcr-server` ou `/usr/bin/hcr-server`. O menu valida ELF64 amd64 e guarda backup do binário anterior ao atualizar. Em seguida ele cria e inicia `hcr-8880.service` com transporte `plain` (sem TLS) e destino SSH `127.0.0.1:22`, detecta o formato de argumentos aceito pelo binário (`-listen/-target/-transport` ou `--port/--transport`) e tenta o formato alternativo se a porta não subir, verifica conflitos de porta, confirma que a 8880 está escutando e faz rollback da unit se o serviço falhar. Uma unit `hcr-8880.service` já existente nunca é sobrescrita: o menu só pergunta se deve iniciá-la. O handler HCR TLS legado do modo multiprotocolo não substitui este serviço HCR plain.
+**[01] CONFIGURAR PORTAS** abre um submenu com **[01] ABRIR PORTA**, **[02] HCR ABRIR PORTA** e **[03] HCR INSTALAR / ATUALIZAR SERVIDOR**. A opção normal mantém o fluxo HTTP legado compatível com a opção 1 do AWProxy e pergunta se HTTPS/TLS deve ser ativado. A opção HCR usa o pacote Linux amd64 versionado em `assets/hcr-server-linux-amd64.tar.gz` neste repositório (`CT40-77/Rag`); o menu confere o SHA-256 fixado no código antes de instalar e mantém backup do binário anterior. Também é possível instalar manualmente em `/opt/mpro/hcr-server`, `/opt/hcr-server/hcr-server`, `/usr/local/bin/hcr-server` ou `/usr/bin/hcr-server`. Em seguida ele cria e inicia `hcr-8880.service` com transporte `plain` (sem TLS) e destino SSH `127.0.0.1:22`, detecta o formato de argumentos aceito pelo binário (`-listen/-target/-transport` ou `--port/--transport`) e tenta o formato alternativo se a porta não subir, verifica conflitos de porta, confirma que a 8880 está escutando e faz rollback da unit se o serviço falhar. Uma unit `hcr-8880.service` já existente nunca é sobrescrita: o menu só pergunta se deve iniciá-la. O handler HCR TLS legado do modo multiprotocolo não substitui este serviço HCR plain.
 
 Na opção 1, o handler segue o fluxo do WZPRO: envia `HTTP/1.1 101 Switching Protocols`, lê até 1024 bytes, envia `HTTP/1.1 200 <status>` e então seleciona o backend. Quando o HCR está ativado naquela porta, o `101` é enviado antes de aguardar o primeiro frame HCR; frames HCR reconhecidos são encaminhados ao servidor em `127.0.0.1:8880`, e os demais seguem o fluxo normal da opção 1. Não envia o segundo `101` nem retransmite aquele buffer inicial ao backend. A sequência `101`, `101`, `200` com o mesmo texto e o encaminhamento do preâmbulo continuam reservados ao multiprotocolo quando ele está ativo para a porta. O texto `<status>` vem da configuração do serviço, por exemplo `Aznet`. Se “somente SSH” estiver ativa, encaminha ao SSH local (`127.0.0.1:22`); caso contrário, a seleção inspeciona os próximos bytes com `peek` por até 200 ms e escolhe SSH ou VPN local (`127.0.0.1:1194`). O padrão do Azpro é `@Azpro`.
 
-Para configurar uma origem HTTPS oficial de download, abra o menu com `HCR_SOURCE_URL=https://... azpro` (ou, como root, `sudo env HCR_SOURCE_URL=https://... azpro`). Não use links de binários não confiáveis; sem uma origem verificada, instale o binário obtido do fornecedor em um dos caminhos indicados acima.
-
-No menu, escolha **[06] ATUALIZAR PELO GITHUB** para baixar a versão mais recente do branch `main`, recompilar os binários e atualizar o menu. Os serviços Azpro que estavam ativos são parados durante a troca e iniciados novamente ao final; as configurações systemd e portas desligadas são preservadas. O instalador reaproveita o cache de compilação em `/var/cache/azpro/cargo-target`, instala dependências somente quando faltam e usa paralelismo limitado pela memória disponível. A primeira compilação ainda pode demorar mais; o tempo varia conforme VPS, rede e cache.
+No menu, escolha **[06] ATUALIZAR PELO GITHUB** para buscar o instalador de `CT40-77/Rag/main`, validar que ele clona `CT40-77/Rag.git` no branch `main`, recompilar os binários e atualizar o menu. Os serviços que estavam ativos são parados durante a troca e iniciados novamente ao final; as configurações systemd e portas desligadas são preservadas. O instalador reaproveita o cache de compilação em `/var/cache/azpro/cargo-target`, instala dependências somente quando faltam e usa paralelismo limitado pela memória disponível. A primeira compilação ainda pode demorar mais; o tempo varia conforme VPS, rede e cache.
 
 ### Menu v2.0
 

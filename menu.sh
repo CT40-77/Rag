@@ -23,10 +23,9 @@ HCR_MAX_CONNECTIONS="4096"
 HCR_MAX_SESSIONS="128"
 HCR_MAX_SESSIONS_PER_IP="64"
 HCR_BINARY_CANDIDATES=("${BYPASS_DIR}/hcr-server" "/opt/hcr-server/hcr-server" "/usr/local/bin/hcr-server" "/usr/bin/hcr-server")
-# A origem antiga do binário oficial deixou de estar disponível (HTTP 404).
-# O pacote validado foi publicado junto do Azpro para manter uma origem HTTPS
-# estável; HCR_SOURCE_URL ainda pode substituir essa origem por um mirror.
-HCR_SOURCE_URL="${HCR_SOURCE_URL:-https://raw.githubusercontent.com/Lacasx1/Azpro/main/assets/hcr-server-linux-amd64.tar.gz}"
+# O pacote é servido pelo próprio repositório CT40-77/Rag; não usar mirror externo.
+HCR_SOURCE_URL="https://raw.githubusercontent.com/CT40-77/Rag/main/assets/hcr-server-linux-amd64.tar.gz"
+HCR_SOURCE_SHA256="f0ea868244b9504bae0b3d157d2c6499e572e0b77504c0b79449445b5ad93741"
 
 # Cores
 RED='\033[0;31m'
@@ -484,8 +483,8 @@ hcr_install_binary() {
     local DEST="${BYPASS_DIR}/hcr-server" TMP="" MAGIC="" SOURCE="${HCR_SOURCE_URL}"
     local PAYLOAD="" EXTRACT_DIR="" MEMBER=""
     if [[ -z "$SOURCE" ]]; then
-        echo -e "${RED}Download automático indisponível: a origem antiga do hcr-server retorna 404.${NC}" >&2
-        echo "Configure HCR_SOURCE_URL com uma URL HTTPS oficial ou instale o binário manualmente em ${DEST}." >&2
+        echo -e "${RED}Download automático indisponível: origem do pacote HCR do CT40-77/Rag não configurada.${NC}" >&2
+        echo "Instale o binário manualmente em ${DEST}." >&2
         return 1
     fi
     if [[ "$SOURCE" != https://* ]]; then
@@ -515,6 +514,12 @@ hcr_install_binary() {
     if ! curl -fsSL --connect-timeout 15 --max-time 180 --retry 3 "$SOURCE" -o "$TMP"; then
         rm -f -- "$TMP"
         echo -e "${RED}Falha ao baixar o hcr-server.${NC}" >&2
+        return 1
+    fi
+
+    if ! printf '%s  %s\n' "$HCR_SOURCE_SHA256" "$TMP" | sha256sum -c --status; then
+        rm -f -- "$TMP"
+        echo -e "${RED}O pacote HCR não corresponde ao SHA-256 fixado para CT40-77/Rag; instalação cancelada.${NC}" >&2
         return 1
     fi
 
@@ -583,8 +588,8 @@ hcr_ensure_binary() {
         return 1
     fi
     if [[ -z "$HCR_SOURCE_URL" ]]; then
-        echo "A URL pública anterior foi removida (HTTP 404); o download automático está desativado." >&2
-        echo "Instale o binário oficial em ${BYPASS_DIR}/hcr-server ou execute o menu com HCR_SOURCE_URL=https://..." >&2
+        echo "A origem do pacote HCR do CT40-77/Rag não está configurada." >&2
+        echo "Instale o binário manualmente em ${BYPASS_DIR}/hcr-server." >&2
         return 1
     fi
     read -r -p "Baixar e instalar o hcr-server oficial agora? (s/n): " ANSWER
@@ -904,8 +909,8 @@ hcr_manage_binary() {
         [[ -n "$HCR_SOURCE_URL" ]] && echo "Fonte de atualização: ${HCR_SOURCE_URL}"
         echo ""
     elif [[ -z "$HCR_SOURCE_URL" ]]; then
-        echo "A origem antiga do binário retorna 404 e não há uma fonte HTTPS configurada."
-        echo "Instale o binário oficial em ${BYPASS_DIR}/hcr-server ou configure HCR_SOURCE_URL."
+        echo "A origem do pacote HCR do CT40-77/Rag não está configurada."
+        echo "Instale o binário manualmente em ${BYPASS_DIR}/hcr-server."
         read -r -p "Enter para continuar..." _
         return 1
     fi
@@ -1965,13 +1970,13 @@ update_from_github() {
         return
     fi
 
-    UPDATE_SCRIPT=$(mktemp /tmp/azpro-update.XXXXXX.sh) || {
+    UPDATE_SCRIPT=$(mktemp /tmp/rag-update.XXXXXX.sh) || {
         echo -e "${RED}Não foi possível criar arquivo temporário.${NC}"
         read -r -p "Enter para continuar..." _
         return
     }
     if ! run_update_step "Baixando instalador do GitHub" curl -fsSL --connect-timeout 15 --max-time 60 \
-        "https://raw.githubusercontent.com/Lacasx1/Azpro/main/install.sh" \
+        "https://raw.githubusercontent.com/CT40-77/Rag/main/install.sh" \
         -o "$UPDATE_SCRIPT"; then
         rm -f "$UPDATE_SCRIPT"
         echo -e "${RED}Falha ao baixar o instalador. Nada foi atualizado.${NC}"
@@ -1979,7 +1984,8 @@ update_from_github() {
         return
     fi
 
-    if ! run_update_step "Validando fonte do instalador" grep -q 'REPO_URL="https://github.com/Lacasx1/Azpro.git"' "$UPDATE_SCRIPT"; then
+    if ! run_update_step "Validando fonte do instalador" grep -q 'REPO_URL="https://github.com/CT40-77/Rag.git"' "$UPDATE_SCRIPT" || \
+        ! grep -q 'REPO_BRANCH="main"' "$UPDATE_SCRIPT"; then
         rm -f "$UPDATE_SCRIPT"
         echo -e "${RED}O arquivo baixado não passou na validação do repositório.${NC}"
         read -r -p "Enter para continuar..." _
@@ -2103,6 +2109,7 @@ uninstall_proxy() {
         fi
     done
 
+    remove_owned_link "/usr/local/bin/rag" "/opt/mpro/menu"
     remove_owned_link "/usr/local/bin/azpro" "/opt/mpro/menu"
     remove_owned_link "/usr/local/bin/wzpro" "/opt/mpro/menu"
     remove_owned_link "/usr/local/bin/wspro" "/opt/mpro/menu"

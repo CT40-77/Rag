@@ -3,7 +3,7 @@
 
 REPO_URL="https://github.com/CT40-77/Rag.git"
 REPO_BRANCH="main"
-CMD_NAME="azpro"
+CMD_NAME="rag"
 TOTAL_STEPS=7
 
 CURRENT_STEP=0
