@@ -1,4 +1,6 @@
 #[allow(dead_code)]
+mod bhttp_server;
+#[allow(dead_code)]
 mod protocol;
 mod relay;
 mod security;
@@ -31,11 +33,17 @@ async fn main() -> Result<(), Error> {
     let bypass_enabled = bypass_enabled_for_port(port);
     let multiprotocol_enabled = multiprotocol_enabled_for_port(port);
     let hcr_enabled = hcr_enabled_for_port(port);
+    let bhttp_independent_enabled = bhttp_independent_enabled_for_port(port);
+    let bhttp_enabled =
+        (bhttp_enabled_for_port(port) && multiprotocol_enabled) || bhttp_independent_enabled;
     let ssh_only = has_arg("-ssh");
     let quic_port = get_quic_port();
 
     println!("[Azpro] Proxy TCP v2.6.0");
     println!("[TCP] Porta: {}", port);
+    if bhttp_enabled {
+        println!("[BHTTP] Suporte por porta: ON ({})", port);
+    }
     if multiprotocol_enabled {
         println!(
             "[MULTIPROTOCOLO] Detecção automática habilitada; status: {}",
@@ -61,6 +69,10 @@ async fn main() -> Result<(), Error> {
         // QUIC permanece desativado: o binário não possui um listener QUIC real.
     }
 
+    let bhttp_backend = bhttp_server::BhttpServer::new("127.0.0.1:22");
+    if bhttp_enabled {
+        tokio::spawn(bhttp_backend.clone().cleanup_loop());
+    }
     let listener = TcpListener::bind(format!("[::]:{}", port)).await?;
     println!("Aguardando conexoes TCP...");
     start_http(
@@ -70,6 +82,9 @@ async fn main() -> Result<(), Error> {
         bypass_enabled,
         multiprotocol_enabled,
         hcr_enabled,
+        bhttp_enabled,
+        bhttp_independent_enabled,
+        bhttp_backend,
     )
     .await;
     Ok(())
@@ -82,6 +97,9 @@ async fn start_http(
     bypass_enabled: bool,
     multiprotocol_enabled: bool,
     hcr_enabled: bool,
+    bhttp_enabled: bool,
+    bhttp_independent_enabled: bool,
+    bhttp_backend: bhttp_server::BhttpServer,
 ) {
     let status_arc = Arc::new(status);
     loop {
@@ -90,6 +108,7 @@ async fn start_http(
                 relay::tune_tcp_stream(&client_stream);
                 enable_quickack(&client_stream);
                 let status = status_arc.clone();
+                let bhttp_backend = bhttp_backend.clone();
                 tokio::spawn(async move {
                     let result = handle_client_protocol(
                         client_stream,
@@ -98,6 +117,9 @@ async fn start_http(
                         bypass_enabled,
                         multiprotocol_enabled,
                         hcr_enabled,
+                        bhttp_enabled,
+                        bhttp_independent_enabled,
+                        &bhttp_backend,
                     )
                     .await;
                     if let Err(e) = result {
@@ -117,12 +139,15 @@ async fn handle_client_protocol(
     bypass_enabled: bool,
     multiprotocol_enabled: bool,
     hcr_enabled: bool,
+    bhttp_enabled: bool,
+    bhttp_independent_enabled: bool,
+    bhttp_backend: &bhttp_server::BhttpServer,
 ) -> Result<(), Error> {
     // HCR e o fluxo normal da opção 1 podem coexistir sem ativar o dispatcher.
     // O cliente HCR usado no aplicativo espera o HTTP 101 antes de enviar o
     // primeiro frame. Envie esse handshake primeiro, detecte HCR sem consumir
     // bytes e, se não for HCR, continue no fluxo original da opção 1.
-    if hcr_enabled && !multiprotocol_enabled {
+    if hcr_enabled && !multiprotocol_enabled && !bhttp_independent_enabled {
         let mut client_stream = client_stream;
         client_stream
             .write_all(option_one_initial_response())
@@ -137,7 +162,41 @@ async fn handle_client_protocol(
     }
 
     if multiprotocol_enabled {
-        return handle_multiprotocol_client(client_stream, status, ssh_only, hcr_enabled).await;
+        return handle_multiprotocol_client(
+            client_stream,
+            status,
+            ssh_only,
+            hcr_enabled,
+            bhttp_enabled,
+            bhttp_backend,
+        )
+        .await;
+    }
+
+    if bhttp_independent_enabled {
+        if let Some(route) =
+            detect_independent_bhttp_route(&client_stream, hcr_enabled, bhttp_backend).await?
+        {
+            match route {
+                MultiprotocolRoute::Bhttp { http_header_len } => {
+                    println!("[BHTTP][NB] Sessão detectada; encaminhando para SSH:22");
+                    return bhttp_server::handle_connection(
+                        client_stream,
+                        bhttp_backend,
+                        http_header_len,
+                    )
+                    .await
+                    .map_err(|e| Error::new(ErrorKind::Other, format!("BHTTP NB: {e}")));
+                }
+                MultiprotocolRoute::HcrRaw => {
+                    println!("[HCR][NB] Frame detectado; encaminhando ao servidor oficial");
+                    return tls::handle_hcr(client_stream)
+                        .await
+                        .map_err(|e| Error::new(ErrorKind::Other, format!("HCR: {e}")));
+                }
+                MultiprotocolRoute::Protocol(_) => {}
+            }
+        }
     }
 
     if bypass_enabled {
@@ -151,8 +210,30 @@ async fn handle_multiprotocol_client(
     status: &str,
     ssh_only: bool,
     hcr_enabled: bool,
+    bhttp_enabled: bool,
+    bhttp_backend: &bhttp_server::BhttpServer,
 ) -> Result<(), Error> {
-    let detected = protocol::detect_from_stream(&client_stream).await?;
+    let route = detect_multiprotocol_route_with_bhttp(
+        &client_stream,
+        hcr_enabled,
+        bhttp_enabled,
+        bhttp_backend,
+    )
+    .await?;
+    let detected = match route {
+        MultiprotocolRoute::Bhttp { http_header_len } => {
+            println!("[BHTTP] Sessão detectada na opção 7; encaminhando para SSH:22");
+            return bhttp_server::handle_connection(client_stream, bhttp_backend, http_header_len)
+                .await
+                .map_err(|e| Error::new(ErrorKind::Other, format!("BHTTP: {e}")));
+        }
+        MultiprotocolRoute::HcrRaw => {
+            return tls::handle_hcr(client_stream)
+                .await
+                .map_err(|e| Error::new(ErrorKind::Other, format!("HCR: {e}")));
+        }
+        MultiprotocolRoute::Protocol(detected) => detected,
+    };
     println!("[MULTIPROTOCOLO] Detectado: {:?}", detected);
 
     match detected {
@@ -213,6 +294,24 @@ fn hcr_enabled_for_port(port: u16) -> bool {
 
 fn hcr_enabled_in(port: u16, directory: &Path) -> bool {
     directory.join(format!("hcr-{port}.enabled")).is_file()
+}
+
+fn bhttp_enabled_for_port(port: u16) -> bool {
+    bhttp_enabled_in(port, Path::new(BYPASS_DIR))
+}
+
+fn bhttp_enabled_in(port: u16, directory: &Path) -> bool {
+    directory.join(format!("bhttp-{port}.enabled")).is_file()
+}
+
+fn bhttp_independent_enabled_for_port(port: u16) -> bool {
+    bhttp_independent_enabled_in(port, Path::new(BYPASS_DIR))
+}
+
+fn bhttp_independent_enabled_in(port: u16, directory: &Path) -> bool {
+    directory
+        .join(format!("bhttp-independent-{port}.enabled"))
+        .is_file()
 }
 
 /// BYPASS SSH_PROXY usa o mesmo handshake HTTP do AWProxy e força o backend SSH.
@@ -559,15 +658,90 @@ fn has_arg(arg: &str) -> bool {
     env::args().any(|a| a == arg)
 }
 
+enum MultiprotocolRoute {
+    Bhttp { http_header_len: Option<usize> },
+    HcrRaw,
+    Protocol(Protocol),
+}
+
+async fn detect_independent_bhttp_route(
+    client_stream: &TcpStream,
+    hcr_enabled: bool,
+    bhttp_backend: &bhttp_server::BhttpServer,
+) -> Result<Option<MultiprotocolRoute>, Error> {
+    let first_byte_timeout = if hcr_enabled {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_millis(50)
+    };
+    let mut first_byte = [0u8; 1];
+    match timeout(first_byte_timeout, client_stream.peek(&mut first_byte)).await {
+        Ok(Ok(bytes)) if bytes > 0 => {}
+        Ok(Ok(_)) | Err(_) => return Ok(None),
+        Ok(Err(error)) => return Err(error),
+    }
+    detect_multiprotocol_route_with_bhttp(client_stream, hcr_enabled, true, bhttp_backend)
+        .await
+        .map(Some)
+}
+
+async fn detect_multiprotocol_route_with_bhttp(
+    client_stream: &TcpStream,
+    hcr_enabled: bool,
+    bhttp_enabled: bool,
+    bhttp_backend: &bhttp_server::BhttpServer,
+) -> Result<MultiprotocolRoute, Error> {
+    let detected = protocol::detect_from_stream(client_stream).await?;
+    if hcr_enabled && detected == Protocol::Hcr {
+        return Ok(MultiprotocolRoute::HcrRaw);
+    }
+
+    // O probe BHP1 e o registro sem payload têm marcadores fortes; reconhecer
+    // esses quadros antes de qualquer espera adicional do detector HCR.
+    if bhttp_enabled
+        && matches!(
+            bhttp_server::detect_confident(client_stream, bhttp_backend).await?,
+            bhttp_server::BhttpRoute::Raw
+        )
+    {
+        return Ok(MultiprotocolRoute::Bhttp {
+            http_header_len: None,
+        });
+    }
+
+    if bhttp_enabled && matches!(detected, Protocol::Http | Protocol::WebSocket) {
+        if let bhttp_server::BhttpRoute::HttpUpgrade { header_len } =
+            bhttp_server::detect_marked_http_upgrade(client_stream).await?
+        {
+            return Ok(MultiprotocolRoute::Bhttp {
+                http_header_len: Some(header_len),
+            });
+        }
+    }
+    if bhttp_enabled
+        && detected == Protocol::Unknown
+        && matches!(
+            bhttp_server::detect_candidate(client_stream).await?,
+            bhttp_server::BhttpRoute::Raw
+        )
+    {
+        return Ok(MultiprotocolRoute::Bhttp {
+            http_header_len: None,
+        });
+    }
+    Ok(MultiprotocolRoute::Protocol(detected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        bypass_enabled_in, find_http_header_end, handle_client_protocol, hcr_enabled_in,
-        http_handshake_followup, http_status_response, multiprotocol_enabled_in,
+        bhttp_enabled_in, bhttp_independent_enabled_in, bypass_enabled_in,
+        detect_multiprotocol_route_with_bhttp, find_http_header_end, handle_client_protocol,
+        hcr_enabled_in, http_handshake_followup, http_status_response, multiprotocol_enabled_in,
         option_one_followup, option_one_initial_response, strip_http_decoy_prefix,
     };
     use std::path::Path;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{timeout, Duration};
 
@@ -588,6 +762,13 @@ mod tests {
         std::fs::write(directory.join("hcr-80.enabled"), b"").unwrap();
         assert!(hcr_enabled_in(80, &directory));
         assert!(!hcr_enabled_in(443, &directory));
+        std::fs::write(directory.join("bhttp-80.enabled"), b"").unwrap();
+        std::fs::write(directory.join("bhttp-independent-80.enabled"), b"").unwrap();
+        assert!(bhttp_enabled_in(80, &directory));
+        assert!(bhttp_independent_enabled_in(80, &directory));
+        assert!(!bhttp_enabled_in(443, &directory));
+        assert!(!bhttp_independent_enabled_in(443, &directory));
+        assert!(!multiprotocol_enabled_in(443, &directory));
         std::fs::remove_dir_all(Path::new(&directory)).unwrap();
     }
     #[test]
@@ -642,7 +823,11 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let _ = handle_client_protocol(stream, "@Azpro", true, false, false, true).await;
+            let backend = super::bhttp_server::BhttpServer::new("127.0.0.1:22");
+            let _ = handle_client_protocol(
+                stream, "@Azpro", true, false, false, true, false, false, &backend,
+            )
+            .await;
         });
 
         let mut client = TcpStream::connect(address).await.unwrap();
@@ -656,6 +841,51 @@ mod tests {
         drop(client);
         server.abort();
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn hcr_frames_keep_priority_over_independent_bhttp() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let mut frame = [0u8; 62];
+            frame[0] = 1;
+            frame[1] = 1;
+            stream.write_all(&frame).await.unwrap();
+            stream
+        });
+        let (server_stream, _) = listener.accept().await.unwrap();
+        let backend = super::bhttp_server::BhttpServer::new("127.0.0.1:22");
+        let route = detect_multiprotocol_route_with_bhttp(&server_stream, true, true, &backend)
+            .await
+            .unwrap();
+        assert!(matches!(route, super::MultiprotocolRoute::HcrRaw));
+        drop(server_stream);
+        drop(client.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn bhttp_registration_is_routed_when_hcr_is_enabled() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let mut registration = vec![1u8];
+            registration.extend_from_slice(&[0x42; 16]);
+            registration.extend_from_slice(&0u64.to_be_bytes());
+            registration.extend_from_slice(&0u32.to_be_bytes());
+            stream.write_all(&registration).await.unwrap();
+            stream
+        });
+        let (server_stream, _) = listener.accept().await.unwrap();
+        let backend = super::bhttp_server::BhttpServer::new("127.0.0.1:22");
+        let route = detect_multiprotocol_route_with_bhttp(&server_stream, true, true, &backend)
+            .await
+            .unwrap();
+        assert!(matches!(route, super::MultiprotocolRoute::Bhttp { .. }));
+        drop(server_stream);
+        drop(client.await.unwrap());
     }
 
     #[test]

@@ -1,5 +1,14 @@
 # Mpro - Changelog
 
+## Em desenvolvimento — BHTTP e Nova B independente por porta
+
+### Adicionado
+- Importado o servidor BHTTP do Xpro para o Azpro, com sessões persistentes, relay para SSH local e detecção de frames raw e HTTP Upgrade explicitamente marcado.
+- A opção 7 agora mostra e configura BHTTP vinculado ao multiprotocolo (**B**) e **Nova B (NB)**, o modo BHTTP independente por porta que não ativa o dispatcher geral.
+- Marcadores BHTTP são isolados por porta e removidos ao fechar a porta ou desinstalar o Azpro. A prioridade HCR existente foi mantida.
+- Incluídos testes de roteamento BHTTP e isolamento dos seletores por porta.
+
+
 ## Correção do instalador HCR
 
 - O instalador agora aceita o ELF amd64 legado e o novo pacote `hcr-server-linux-amd64.tar.gz`.
