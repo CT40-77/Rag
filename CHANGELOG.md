@@ -1,12 +1,5 @@
 # Mpro - Changelog
 
-## XHTTP: redução de bufferbloat e latência sob carga
-
-### Corrigido
-- O XHTTP agora limita frames de download a 64 KiB e dados não confirmados a 256 KiB por sessão, evitando filas grandes durante Speedtest e jogos.
-- Conexões XHTTP usam `TCP_NODELAY`, buffers de socket moderados, keepalive e `TCP_NOTSENT_LOWAT` quando o kernel oferece a opção.
-- O servidor aplica backpressure ao SSH quando o cliente ainda não confirmou os frames, priorizando latência em vez de acumular throughput em filas.
-
 ## Integração XHTTP HTTP/2 e compatibilidade com Go antigo
 
 ### Adicionado

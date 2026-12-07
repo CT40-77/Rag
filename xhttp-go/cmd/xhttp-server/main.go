@@ -21,37 +21,6 @@ import (
 
 var btunClientHello = []byte("DTUNNEL/1.1 CLIENT_HELLO\r\n")
 
-type tunedListener struct {
-	net.Listener
-}
-
-func (listener tunedListener) Accept() (net.Conn, error) {
-	connection, err := listener.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	if tcp, ok := connection.(*net.TCPConn); ok {
-		tuneTCPConn(tcp)
-	}
-	return connection, nil
-}
-
-func tuneTCPConn(tcp *net.TCPConn) {
-	_ = tcp.SetNoDelay(true)
-	_ = tcp.SetReadBuffer(128 << 10)
-	_ = tcp.SetWriteBuffer(128 << 10)
-	_ = tcp.SetKeepAlive(true)
-	_ = tcp.SetKeepAlivePeriod(20 * time.Second)
-	if raw, err := tcp.SyscallConn(); err == nil {
-		_ = raw.Control(func(fd uintptr) {
-			// Linux TCP_NOTSENT_LOWAT e TCP_USER_TIMEOUT; outros sistemas
-			// simplesmente ignoram essas opções quando não disponíveis.
-			_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, 25, 64*1024)
-			_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, 18, 120000)
-		})
-	}
-}
-
 func main() {
 	listen := flag.String("listen", "0.0.0.0:443,0.0.0.0:8080", "comma-separated SSH_XHTTP TLS/HTTP2 listeners")
 	target := flag.String("target", "127.0.0.1:22", "OpenSSH target")
@@ -102,7 +71,7 @@ func main() {
 			}
 			logger.Fatalf("listen %s: %v", address, listenErr)
 		}
-		listeners = append(listeners, tunedListener{Listener: listener})
+		listeners = append(listeners, listener)
 	}
 	if len(listeners) == 0 {
 		logger.Fatal("no listener configured")
