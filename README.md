@@ -25,7 +25,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-O instalador também compila `xhttp-go`, baseado no servidor XHTTP do BTUN v1.0.44, e instala o resultado em `/opt/mpro/proxy-xhttp`. O servidor usa TLS com ALPN HTTP/2 (`h2`) e HTTP/1.1, sessões GET/POST persistentes, retomada por SID e ACKs de download. O código é compatível com Go 1.13 ou superior. O BHTTP mantém suas sessões persistentes e aplica keepalive TCP e `TCP_USER_TIMEOUT` para reduzir quedas silenciosas em redes móveis.
+O instalador também compila `xhttp-go`, baseado no servidor XHTTP do BTUN v1.0.44, e instala o resultado em `/opt/mpro/proxy-xhttp`. O servidor usa TLS com ALPN HTTP/2 (`h2`) e HTTP/1.1, sessões GET/POST persistentes, retomada por SID e ACKs de download. O código é compatível com Go 1.13 ou superior. Para reduzir bufferbloat durante Speedtest e jogos, o XHTTP limita frames a 64 KiB, dados não confirmados a 256 KiB por sessão e aplica backpressure, `TCP_NODELAY`, buffers moderados e `TCP_NOTSENT_LOWAT` quando disponível. O BHTTP mantém suas sessões persistentes e aplica keepalive TCP e `TCP_USER_TIMEOUT` para reduzir quedas silenciosas em redes móveis.
 
 ## Uso
 

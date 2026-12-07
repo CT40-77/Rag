@@ -28,8 +28,9 @@ const (
 	HeaderUploadACK      = "x-http-ack"
 	ProtocolVersion      = "2"
 	DownloadPrefix       = ":\r\n\r\n"
-	maxUploadBody        = 4 << 20
-	maxDownloadFrame     = 4 << 20
+	maxUploadBody        = 1 << 20
+	maxDownloadFrame     = 64 << 10
+	maxDownloadBuffered  = 256 << 10
 )
 
 var errSessionClosed = errors.New("xhttp session closed")
@@ -77,6 +78,10 @@ func NewServer(config Config) *Server {
 			connection, err := dialer.Dial("tcp", address)
 			if tcp, ok := connection.(*net.TCPConn); err == nil && ok {
 				_ = tcp.SetNoDelay(true)
+				_ = tcp.SetReadBuffer(128 << 10)
+				_ = tcp.SetWriteBuffer(128 << 10)
+				_ = tcp.SetKeepAlive(true)
+				_ = tcp.SetKeepAlivePeriod(20 * time.Second)
 			}
 			return connection, err
 		}
@@ -354,13 +359,14 @@ type session struct {
 	uploadNext    uint64
 	uploadPending map[uint64][]byte
 
-	downloadMu     sync.Mutex
-	downloadNext   uint64
-	downloadAcked  uint64
-	downloadFrames map[uint64][]byte
-	downloadSignal chan struct{}
-	downloadClosed bool
-	downloadErr    error
+	downloadMu       sync.Mutex
+	downloadNext     uint64
+	downloadAcked    uint64
+	downloadFrames   map[uint64][]byte
+	downloadBuffered int
+	downloadSignal   chan struct{}
+	downloadClosed   bool
+	downloadErr      error
 
 	lastSeen int64
 	close    sync.Once
@@ -428,8 +434,11 @@ func (current *session) signalDownloadLocked() {
 }
 
 func (current *session) readTarget(target net.Conn) {
-	buffer := make([]byte, 256<<10)
+	buffer := make([]byte, maxDownloadFrame)
 	for {
+		if err := current.waitDownloadCapacity(); err != nil {
+			return
+		}
 		count, err := target.Read(buffer)
 		if count > 0 {
 			payload := append([]byte(nil), buffer[:count]...)
@@ -437,6 +446,7 @@ func (current *session) readTarget(target net.Conn) {
 			sequence := current.downloadNext
 			current.downloadNext++
 			current.downloadFrames[sequence] = payload
+			current.downloadBuffered += len(payload)
 			current.touch()
 			current.signalDownloadLocked()
 			current.downloadMu.Unlock()
@@ -495,12 +505,35 @@ func (current *session) acknowledgeDownload(next uint64) {
 		current.downloadAcked = next
 		for sequence := range current.downloadFrames {
 			if sequence < next {
+				current.downloadBuffered -= len(current.downloadFrames[sequence])
 				delete(current.downloadFrames, sequence)
 			}
 		}
+		current.signalDownloadLocked()
 	}
 	current.touch()
 	current.downloadMu.Unlock()
+}
+
+func (current *session) waitDownloadCapacity() error {
+	for {
+		current.downloadMu.Lock()
+		if current.downloadClosed {
+			current.downloadMu.Unlock()
+			return errSessionClosed
+		}
+		if current.downloadBuffered < maxDownloadBuffered {
+			current.downloadMu.Unlock()
+			return nil
+		}
+		signal := current.downloadSignal
+		current.downloadMu.Unlock()
+		select {
+		case <-signal:
+		case <-current.done:
+			return errSessionClosed
+		}
+	}
 }
 
 func (current *session) downloadACK() uint64 {
