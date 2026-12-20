@@ -1192,8 +1192,22 @@ slowdns_start() {
     return 1
 }
 
+slowdns_recover_orphan_unit() {
+    local unit="${SYSTEMD_DIR}/${SLOWDNS_SERVICE}"
+    [ -f "$unit" ] || return 0
+    [ -f "${SLOWDNS_DIR}/slowdns.env" ] && return 0
+    grep -Fxq "WorkingDirectory=${SLOWDNS_DIR}" "$unit" || return 0
+    grep -Fxq "EnvironmentFile=${SLOWDNS_DIR}/slowdns.env" "$unit" || return 0
+    echo -e "${YELLOW}Configuração órfã detectada; removendo somente a unit antiga do Slow DNS...${NC}"
+    systemctl stop "$SLOWDNS_SERVICE" >/dev/null 2>&1 || true
+    systemctl disable "$SLOWDNS_SERVICE" >/dev/null 2>&1 || true
+    rm -f -- "$unit"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
 slowdns_install() {
     local port destination domain answer saved_udp saved_upstream
+    slowdns_recover_orphan_unit
     if ! slowdns_prepare_files; then
         read -r -p "Pressione Enter para voltar..." _
         return 1
