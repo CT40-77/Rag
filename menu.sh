@@ -32,7 +32,7 @@ SLOWDNS_BINARY="${SLOWDNS_DIR}/slowdns"
 SLOWDNS_SERVICE="slowdns.service"
 SLOWDNS_PACKAGE_MARKER="${SLOWDNS_DIR}/package.sha256"
 SLOWDNS_PACKAGE_URL="https://raw.githubusercontent.com/CT40-77/Rag/main/assets/slowdns-linux-amd64.tar.gz"
-SLOWDNS_PACKAGE_SHA256="a0799f9a3cfb9b5a7633af4d8c38dede50e89f0c33e2f5ad42b8c3ad1ae97895"
+SLOWDNS_PACKAGE_SHA256="8bab8759118d68b92c36e47b9e376a1e33e09b4f8846bb2fe1c08222d860f7ef"
 
 # Cores
 RED='\033[0;31m'

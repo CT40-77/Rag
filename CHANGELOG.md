@@ -1,5 +1,11 @@
 # Mpro - Changelog
 
+## Correção de reinstalação do Slow DNS
+
+### Corrigido
+- O instalador agora recupera uma `slowdns.service` órfã quando a unit pertence ao próprio instalador, mas o `slowdns.env` foi removido em uma instalação interrompida.
+- O pacote foi atualizado e continua sendo validado por SHA-256 antes da instalação.
+
 ## Slow DNS (DNSTT) para HTTP Custom
 
 ### Adicionado
