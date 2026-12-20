@@ -26,6 +26,13 @@ HCR_BINARY_CANDIDATES=("${BYPASS_DIR}/hcr-server" "/opt/hcr-server/hcr-server" "
 # O pacote é servido pelo próprio repositório CT40-77/Rag; não usar mirror externo.
 HCR_SOURCE_URL="https://raw.githubusercontent.com/CT40-77/Rag/main/assets/hcr-server-linux-amd64.tar.gz"
 HCR_SOURCE_SHA256="f0ea868244b9504bae0b3d157d2c6499e572e0b77504c0b79449445b5ad93741"
+SLOWDNS_DIR="${BYPASS_DIR}/slowdns"
+SLOWDNS_INSTALLER="${SLOWDNS_DIR}/install.sh"
+SLOWDNS_BINARY="${SLOWDNS_DIR}/slowdns"
+SLOWDNS_SERVICE="slowdns.service"
+SLOWDNS_PACKAGE_MARKER="${SLOWDNS_DIR}/package.sha256"
+SLOWDNS_PACKAGE_URL="https://raw.githubusercontent.com/CT40-77/Rag/main/assets/slowdns-linux-amd64.tar.gz"
+SLOWDNS_PACKAGE_SHA256="a0799f9a3cfb9b5a7633af4d8c38dede50e89f0c33e2f5ad42b8c3ad1ae97895"
 
 # Cores
 RED='\033[0;31m'
@@ -349,6 +356,12 @@ show_active_ports() {
     fi
     if [ "$HCR_ACTIVE" = true ]; then
         ports_str="${ports_str}${ports_str:+ }${AQUA}HCR:8880${NC}"
+    fi
+    if systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null; then
+        local SLOWDNS_PORT
+        SLOWDNS_PORT="$(slowdns_env_value SLOWDNS_UDP_ADDR)"
+        SLOWDNS_PORT="${SLOWDNS_PORT##*:}"
+        ports_str="${ports_str}${ports_str:+ }${AQUA}SLOWDNS:${SLOWDNS_PORT:-53}/UDP${NC}"
     fi
     if [ -z "$ports_str" ]; then
         ports_str="${RED}$( [[ "$LANGUAGE" == "en" ]] && echo none || [[ "$LANGUAGE" == "es" ]] && echo ninguno || echo nenhuma )${NC}"
@@ -1066,6 +1079,238 @@ hcr_open_port() {
     return 1
 }
 
+slowdns_env_value() {
+    local name="$1" file="${SLOWDNS_DIR}/slowdns.env"
+    [ -f "$file" ] || return 0
+    sed -n "s/^${name}=\"\(.*\)\"$/\1/p" "$file" | head -n 1
+}
+
+slowdns_prepare_files() {
+    local archive extract_dir
+    mkdir -p "$SLOWDNS_DIR" || return 1
+    if [ ! -x "$SLOWDNS_BINARY" ] || [ ! -x "$SLOWDNS_INSTALLER" ] ||
+        [ "$(cat "$SLOWDNS_PACKAGE_MARKER" 2>/dev/null)" != "$SLOWDNS_PACKAGE_SHA256" ]; then
+        archive="$(mktemp /tmp/slowdns.XXXXXX.tar.gz)"
+        extract_dir="$(mktemp -d /tmp/slowdns-extract.XXXXXX)"
+        if ! curl -fsSL "$SLOWDNS_PACKAGE_URL" -o "$archive" ||
+            ! printf '%s  %s\n' "$SLOWDNS_PACKAGE_SHA256" "$archive" | sha256sum -c --status ||
+            ! tar -tzf "$archive" | grep -Fxq 'slowdns' ||
+            ! tar -tzf "$archive" | grep -Fxq 'install.sh'; then
+            rm -f "$archive"
+            rm -rf "$extract_dir"
+            echo -e "${RED}Pacote Slow DNS inválido ou SHA-256 incorreto.${NC}"
+            return 1
+        fi
+        tar -xzf "$archive" -C "$extract_dir" || {
+            rm -f "$archive"; rm -rf "$extract_dir"; return 1
+        }
+        install -o root -g root -m 0755 "$extract_dir/slowdns" "$SLOWDNS_BINARY"
+        install -o root -g root -m 0755 "$extract_dir/install.sh" "$SLOWDNS_INSTALLER"
+        [ -f "$extract_dir/README.md" ] && install -o root -g root -m 0644 "$extract_dir/README.md" "${SLOWDNS_DIR}/README.md"
+        printf '%s\n' "$SLOWDNS_PACKAGE_SHA256" > "$SLOWDNS_PACKAGE_MARKER"
+        chown root:root "$SLOWDNS_PACKAGE_MARKER"
+        chmod 0644 "$SLOWDNS_PACKAGE_MARKER"
+        rm -f "$archive"
+        rm -rf "$extract_dir"
+    fi
+    chown root:root "$SLOWDNS_DIR" "$SLOWDNS_BINARY" "$SLOWDNS_INSTALLER" 2>/dev/null || true
+    chmod 0755 "$SLOWDNS_DIR" "$SLOWDNS_BINARY" "$SLOWDNS_INSTALLER"
+}
+
+slowdns_info() {
+    local udp domain upstream port public_key
+    udp="$(slowdns_env_value SLOWDNS_UDP_ADDR)"
+    domain="$(slowdns_env_value SLOWDNS_DOMAIN)"
+    upstream="$(slowdns_env_value SLOWDNS_UPSTREAM_ADDR)"
+    port="${udp##*:}"
+    public_key="${SLOWDNS_DIR}/server.pub"
+    clear
+    show_banner
+    echo ""
+    box_top
+    box_line "${WHITE}${BOLD}SLOW DNS - INFORMAÇÕES${NC}"
+    box_mid
+    box_line "DOMÍNIO NS: ${domain:-não configurado}"
+    box_line "PORTA UDP: ${port:-não configurada}"
+    box_line "DESTINO: ${upstream:-não configurado}"
+    if systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null; then
+        box_line "SERVIÇO: ${GREEN}ATIVO${NC}"
+    else
+        box_line "SERVIÇO: ${RED}INATIVO${NC}"
+    fi
+    box_bottom
+    echo ""
+    echo "CHAVE PÚBLICA:"
+    if [ -s "$public_key" ]; then
+        cat "$public_key"
+    else
+        echo "Chave pública não encontrada."
+    fi
+    echo ""
+    read -r -p "Pressione Enter para voltar..." _
+}
+
+slowdns_listener_active() {
+    local addr port
+    addr="$(slowdns_env_value SLOWDNS_UDP_ADDR)"
+    port="${addr##*:}"
+    [ -n "$port" ] || return 1
+    ss -H -lun "sport = :${port}" 2>/dev/null | grep -q .
+}
+
+slowdns_start() {
+    if [ ! -f "$SLOWDNS_INSTALLER" ] || [ ! -f "${SLOWDNS_DIR}/slowdns.env" ]; then
+        echo -e "${YELLOW}O Slow DNS ainda não foi configurado.${NC}"
+        return 1
+    fi
+    echo -e "${AQUA}Iniciando/reiniciando o serviço Slow DNS...${NC}"
+    if bash "$SLOWDNS_INSTALLER" install && systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null; then
+        echo -e "${GREEN}Slow DNS está ATIVO.${NC}"
+        local port
+        port="$(slowdns_env_value SLOWDNS_UDP_ADDR)"
+        port="${port##*:}"
+        if ! slowdns_listener_active; then
+            echo -e "${RED}O serviço está ativo, mas não há listener UDP em ${port}.${NC}"
+            journalctl -u "$SLOWDNS_SERVICE" -n 20 --no-pager 2>/dev/null || true
+            return 1
+        fi
+        return 0
+    fi
+    echo -e "${RED}O Slow DNS não conseguiu iniciar.${NC}"
+    echo "Últimas mensagens do serviço:"
+    journalctl -u "$SLOWDNS_SERVICE" -n 20 --no-pager 2>/dev/null || true
+    return 1
+}
+
+slowdns_install() {
+    local port destination domain answer saved_udp saved_upstream
+    if ! slowdns_prepare_files; then
+        read -r -p "Pressione Enter para voltar..." _
+        return 1
+    fi
+    if [ -f "${SLOWDNS_DIR}/slowdns.env" ]; then
+        echo -e "${YELLOW}Slow DNS já possui configuração salva.${NC}"
+		saved_udp="$(slowdns_env_value SLOWDNS_UDP_ADDR)"
+		saved_upstream="$(slowdns_env_value SLOWDNS_UPSTREAM_ADDR)"
+		if [ "$saved_udp" = ":5300" ] && [ "$saved_upstream" = "127.0.0.1:53" ]; then
+			echo -e "${YELLOW}Configuração antiga detectada; migrando para UDP 53 e SSH 127.0.0.1:22.${NC}"
+			sed -i \
+				-e 's/^SLOWDNS_UDP_ADDR=".*"$/SLOWDNS_UDP_ADDR=":53"/' \
+				-e 's/^SLOWDNS_UPSTREAM_ADDR=".*"$/SLOWDNS_UPSTREAM_ADDR="127.0.0.1:22"/' \
+				"${SLOWDNS_DIR}/slowdns.env"
+		fi
+		echo "Reiniciando com a configuração salva e o pacote atualizado..."
+		slowdns_start || true
+        read -r -p "Pressione Enter para continuar..." _
+        return 0
+    fi
+    # O pacote fornecido e o cliente HTTP Custom usam UDP 53 como padrão.
+    # A porta pode ser alterada, mas não deve ser trocada automaticamente por
+    # uma porta alta, pois isso faz o cliente tentar conectar no endpoint errado.
+    read -r -p "PORTA SLOW DNS [53]: " port
+    port="${port:-53}"
+    [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || {
+        echo -e "${RED}Porta inválida.${NC}"; read -r -p "Pressione Enter..." _; return 1;
+    }
+    read -r -p "PORTA DE DESTINO [22]: " destination
+    destination="${destination:-22}"
+    [[ "$destination" =~ ^[0-9]+$ ]] && (( destination >= 1 && destination <= 65535 )) || {
+        echo -e "${RED}Porta de destino inválida.${NC}"; read -r -p "Pressione Enter..." _; return 1;
+    }
+    read -r -p "DOMÍNIO NS: " domain
+    [ -n "$domain" ] || { echo -e "${RED}Domínio NS obrigatório.${NC}"; read -r -p "Pressione Enter..." _; return 1; }
+	echo ""
+	echo -e "${AQUA}AGUARDE - INSTALANDO SLOW DNS${NC}"
+    if printf 'auto\n%s\n%s\n127.0.0.1:%s\n' "$port" "$domain" "$destination" | bash "$SLOWDNS_INSTALLER" install; then
+        if systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null && slowdns_listener_active; then
+            echo -e "${GREEN}[✓] PORTA: ${port}${NC}"
+            echo -e "${GREEN}[✓] DESTINO: ${destination}${NC}"
+            echo -e "${GREEN}[✓] DOMÍNIO NS: ${domain}${NC}"
+            echo -e "${GREEN}SLOW DNS INSTALADO E ATIVO${NC}"
+        else
+            echo -e "${RED}Configuração criada, mas o serviço não ficou ativo.${NC}"
+            journalctl -u "$SLOWDNS_SERVICE" -n 20 --no-pager 2>/dev/null || true
+        fi
+    else
+        echo -e "${RED}Falha na instalação do Slow DNS. Consulte: journalctl -u ${SLOWDNS_SERVICE}${NC}"
+    fi
+    read -r -p "Pressione Enter para continuar..." _
+}
+
+slowdns_remove() {
+    clear
+    show_banner
+    echo ""
+    if [ ! -e "$SLOWDNS_DIR" ] && [ ! -e "$SYSTEMD_DIR/$SLOWDNS_SERVICE" ]; then
+        echo -e "${YELLOW}O Slow DNS não está instalado.${NC}"
+    else
+        read -r -p "Remover o serviço Slow DNS agora? [s/n]: " answer
+        if [[ "$answer" =~ ^[sS]$ ]]; then
+            # O instalador oficial preserva as chaves para reinstalação. No
+            # menu, "remover" significa apagar também essa instalação.
+            systemctl stop "$SLOWDNS_SERVICE" >/dev/null 2>&1 || true
+            systemctl disable "$SLOWDNS_SERVICE" >/dev/null 2>&1 || true
+            rm -f -- "${SYSTEMD_DIR}/${SLOWDNS_SERVICE}"
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl reset-failed "$SLOWDNS_SERVICE" >/dev/null 2>&1 || true
+            rm -rf -- "$SLOWDNS_DIR"
+            if [ ! -e "${SYSTEMD_DIR}/${SLOWDNS_SERVICE}" ] &&
+                ! systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null; then
+                echo -e "${GREEN}SLOW DNS, chaves e configuração removidos.${NC}"
+            else
+                echo -e "${RED}O serviço Slow DNS ainda está presente; verifique systemctl status ${SLOWDNS_SERVICE}.${NC}"
+            fi
+        fi
+    fi
+    read -r -p "Pressione Enter para continuar..." _
+}
+
+slowdns_menu() {
+    local action installed
+    while true; do
+        clear
+        show_banner
+        echo ""
+		installed=false
+		[ -f "$SLOWDNS_INSTALLER" ] && [ -f "${SLOWDNS_DIR}/slowdns.env" ] && installed=true
+        box_top
+        box_line "${WHITE}${BOLD}SLOW DNS (DNSTT)${NC}"
+        box_mid
+		if [ "$installed" = true ]; then
+			if systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null; then
+				box_line "${AQUA}#ATIVO${NC}"
+			else
+				box_line "${RED}INATIVO${NC}"
+			fi
+            box_line "PORTA: $(slowdns_env_value SLOWDNS_UDP_ADDR | sed 's/.*://') e DESTINO: $(slowdns_env_value SLOWDNS_UPSTREAM_ADDR)"
+        else
+            box_line "${RED}OFF${NC}"
+            box_line "O Slow DNS não está instalado no sistema."
+        fi
+        box_mid
+        box_line "${WHITE}[01]${NC} - EXIBIR INFORMAÇÕES"
+        box_line "${WHITE}[02]${NC} - REMOVER SLOW DNS"
+        box_line "${WHITE}[03]${NC} - INICIAR / REINICIAR SERVIÇO"
+        box_line "${WHITE}[00]${NC} - VOLTAR"
+        box_bottom
+        echo ""
+        if [ "$installed" = false ]; then
+            read -r -p "Deseja instalar agora? [s/n]: " action
+            [[ "$action" =~ ^[sS]$ ]] && slowdns_install
+            [[ "$action" =~ ^[nN]$|^$ ]] && return
+        else
+            read -r -p "Opção: " action
+            case "$action" in
+                01|1) slowdns_info ;;
+                02|2) slowdns_remove ;;
+                03|3) slowdns_start; read -r -p "Pressione Enter para continuar..." _ ;;
+                00|0|"") return ;;
+            esac
+        fi
+    done
+}
+
+
 configure_ports() {
     local ACTION LANGUAGE
     while true; do
@@ -1079,6 +1324,7 @@ configure_ports() {
         box_line "${WHITE}[01]${NC} - ABRIR PORTA"
         box_line "${WHITE}[02]${NC} - HCR ABRIR PORTA (8880 / PLAIN)"
         box_line "${WHITE}[03]${NC} - HCR INSTALAR / ATUALIZAR SERVIDOR"
+        box_line "${WHITE}[04]${NC} - SLOW DNS (DNSTT)"
         box_mid
         box_line "${WHITE}[00]${NC} - $(language_text back "$LANGUAGE")"
         box_bottom
@@ -1088,6 +1334,7 @@ configure_ports() {
             01|1) open_port ;;
             02|2) hcr_open_port ;;
             03|3) hcr_manage_binary ;;
+            04|4) slowdns_menu ;;
             00|0|"") return ;;
             *) ;;
         esac
@@ -1694,6 +1941,13 @@ restart_port() {
         if systemctl is-active --quiet "$HCR_SERVICE" 2>/dev/null; then
             ACTIVE_SERVICES+=("$HCR_SERVICE")
             ACTIVE_LABELS+=("HCR (${HCR_PORT})")
+        fi
+        if systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null; then
+            local SLOWDNS_PORT
+            SLOWDNS_PORT="$(slowdns_env_value SLOWDNS_UDP_ADDR)"
+            SLOWDNS_PORT="${SLOWDNS_PORT##*:}"
+            ACTIVE_SERVICES+=("$SLOWDNS_SERVICE")
+            ACTIVE_LABELS+=("SLOW DNS (UDP ${SLOWDNS_PORT:-53})")
         fi
 
         clear

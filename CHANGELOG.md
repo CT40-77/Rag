@@ -1,5 +1,13 @@
 # Mpro - Changelog
 
+## Slow DNS (DNSTT) para HTTP Custom
+
+### Adicionado
+- Integrada a opção **[04] SLOW DNS (DNSTT)** no submenu da opção 1.
+- Incluído o pacote HC `slowdns-linux-amd64.tar.gz`, com validação SHA-256, suporte aos tipos `TXT`, `NULL`, `ST`, `FT`, `RX` e `VX` em modo automático, UDP 53 e upstream SSH `127.0.0.1:22`.
+- Adicionados geração/reutilização de chaves, verificação real do listener, diagnóstico pelo journal, atualização automática de pacote antigo e remoção completa do serviço e dos arquivos.
+- A opção 3 do menu principal exibe e reinicia somente o listener `SLOW DNS (UDP 53)` quando ativo.
+
 ## Integração XHTTP HTTP/2 e compatibilidade com Go antigo
 
 ### Adicionado
