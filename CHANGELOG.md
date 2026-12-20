@@ -8,6 +8,11 @@
 - Adicionados geração/reutilização de chaves, verificação real do listener, diagnóstico pelo journal, atualização automática de pacote antigo e remoção completa do serviço e dos arquivos.
 - A opção 3 do menu principal exibe e reinicia somente o listener `SLOW DNS (UDP 53)` quando ativo.
 
+### Compatibilidade com AZNET_PRO_Z7
+- Confirmado que o APK usa o cliente oficial DNSTT (`libdnstt.so`), compatível com o servidor do pacote integrado.
+- Documentado o mapeamento de `dnsttNameServer`, `dnsttServer`, `dnsttKey`, `dnsttType` e `dnsttConcurrency`.
+- A opção de informações do Slow DNS mostra a configuração `SSH_DNSTT` esperada pelo APK e alerta para não confundir o IP da VPS com o domínio NS.
+
 ## Integração XHTTP HTTP/2 e compatibilidade com Go antigo
 
 ### Adicionado

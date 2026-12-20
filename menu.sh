@@ -1133,6 +1133,7 @@ slowdns_info() {
     box_line "DOMÍNIO NS: ${domain:-não configurado}"
     box_line "PORTA UDP: ${port:-não configurada}"
     box_line "DESTINO: ${upstream:-não configurado}"
+    box_line "AZNET: SSH_DNSTT / UDP / concorrência 4"
     if systemctl is-active --quiet "$SLOWDNS_SERVICE" 2>/dev/null; then
         box_line "SERVIÇO: ${GREEN}ATIVO${NC}"
     else
@@ -1146,6 +1147,15 @@ slowdns_info() {
     else
         echo "Chave pública não encontrada."
     fi
+    echo ""
+    echo "CONFIGURAÇÃO AZNET_PRO_Z7:"
+    echo "  dnsttNameServer  = IP público da VPS (ou resolvedor delegado)"
+    echo "  dnsttServer      = ${domain:-domínio delegado para esta VPS}"
+    echo "  dnsttKey         = conteúdo acima de server.pub"
+    echo "  dnsttType        = UDP"
+    echo "  dnsttConcurrency = 4"
+    echo "  upstream SSH     = ${upstream:-127.0.0.1:22}"
+    echo "Não coloque o IP da VPS no campo dnsttServer; ele deve ser o domínio NS."
     echo ""
     read -r -p "Pressione Enter para voltar..." _
 }
