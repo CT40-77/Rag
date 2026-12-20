@@ -1196,8 +1196,9 @@ slowdns_recover_orphan_unit() {
     local unit="${SYSTEMD_DIR}/${SLOWDNS_SERVICE}"
     [ -f "$unit" ] || return 0
     [ -f "${SLOWDNS_DIR}/slowdns.env" ] && return 0
-    grep -Fxq "WorkingDirectory=${SLOWDNS_DIR}" "$unit" || return 0
-    grep -Fxq "EnvironmentFile=${SLOWDNS_DIR}/slowdns.env" "$unit" || return 0
+    # Uma instalação antiga pode apontar para /root/slowdns ou outra pasta.
+    # Remover somente se a unit slowdns.service identificar o próprio Slow DNS.
+    grep -Eiq '(^|[[:space:]=/])slowdns([[:space:]]|[/._-]|$)' "$unit" || return 0
     echo -e "${YELLOW}Configuração órfã detectada; removendo somente a unit antiga do Slow DNS...${NC}"
     systemctl stop "$SLOWDNS_SERVICE" >/dev/null 2>&1 || true
     systemctl disable "$SLOWDNS_SERVICE" >/dev/null 2>&1 || true

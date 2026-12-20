@@ -16,6 +16,7 @@
 
 ### Correção de reinstalação
 - O próprio menu agora remove uma `slowdns.service` órfã quando ela aponta para `/opt/mpro/slowdns`, mas o `slowdns.env` foi perdido, permitindo reinstalar mesmo quando o instalador antigo ainda está presente na VPS.
+- A recuperação também reconhece instalações antigas do Slow DNS apontando para outra pasta, como `/root/slowdns`, removendo somente a unit identificada como Slow DNS.
 
 ### Compatibilidade com AZNET_PRO_Z7
 - Confirmado que o APK usa o cliente oficial DNSTT (`libdnstt.so`), compatível com o servidor do pacote integrado.
